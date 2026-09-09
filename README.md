@@ -27,11 +27,6 @@ The project implements the core rules of chess, including piece movement, captur
 * xUnit
 * Visual Studio Code
 
-## Requirements
-
-* .NET 8 SDK
-* Windows, macOS, or Linux
-
 ## Architecture
 
 The project separates the chess game logic from the user interface.
