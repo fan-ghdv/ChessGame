@@ -5,5 +5,16 @@
 
     <Application.Styles>
         <FluentTheme />
+
+        <Style Selector="Button.undo-unused:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#459688"/>
+            <Setter Property="BorderBrush" Value="#8FE3C8"/>
+        </Style>
+
+        <Style Selector="Button.undo-used:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#555452"/>
+            <Setter Property="BorderBrush" Value="#555452"/>
+        </Style>
+
     </Application.Styles>
 </Application>

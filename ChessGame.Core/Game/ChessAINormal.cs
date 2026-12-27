@@ -4,16 +4,25 @@ namespace ChessGame.Core.Game;
 
 public static class ChessAINormal
 {
+    // =========================================================
+    // SETTINGS
+    // =========================================================
+
+    private const int SearchDepth = 2;
+
+    private const int CheckmateScore = 1000000;
+
+    private const int Infinity = 2000000;
+
     private static readonly Random Random = new Random();
 
     // =========================================================
     // PIECE VALUES
     // =========================================================
 
-    private static int GetPieceValue(
-        PieceType type)
+    private static int GetPieceValue(PieceType pieceType)
     {
-        return type switch
+        return pieceType switch
         {
             PieceType.Pawn => 100,
             PieceType.Knight => 320,
@@ -25,9 +34,8 @@ public static class ChessAINormal
         };
     }
 
-
     // =========================================================
-    // GET NORMAL MOVE
+    // GET MOVE
     // =========================================================
 
     public static Move? GetMove(
@@ -35,71 +43,271 @@ public static class ChessAINormal
         PieceColor color)
     {
         if (game.SideToMove != color)
-        {
             return null;
-        }
 
-        List<Move> legalMoves =
-            GetLegalMoves(
-                game,
-                color
-            );
+        List<Move> legalMoves = GetLegalMoves(
+            game,
+            color
+        );
 
         if (legalMoves.Count == 0)
-        {
             return null;
-        }
 
+        legalMoves = OrderMoves(
+            game,
+            legalMoves,
+            color
+        );
 
-        int bestScore =
-            int.MinValue;
+        Move? bestMove = null;
 
-        List<Move> bestMoves =
-            new List<Move>();
+        int bestScore = -Infinity;
 
+        int alpha = -Infinity;
+        int beta = Infinity;
+
+        // =====================================================
+        // SEARCH ROOT MOVES
+        // =====================================================
 
         foreach (Move move in legalMoves)
         {
-            int score =
-                EvaluateMove(
-                    game,
+            Piece? movingPiece =
+                game.Board.GetPiece(move.From);
+
+            if (movingPiece == null)
+                continue;
+
+            PieceType? promotionType =
+                IsPromotion(movingPiece, move, color)
+                    ? PieceType.Queen
+                    : null;
+
+            if (!game.TryMoveForSearch(
                     move,
+                    color,
+                    promotionType))
+            {
+                continue;
+            }
+
+            int score;
+
+            try
+            {
+                score = Search(
+                    game,
+                    SearchDepth - 1,
+                    alpha,
+                    beta,
                     color
                 );
+            }
+            finally
+            {
+                game.UndoSearchMove();
+            }
 
+            score += Random.Next(0, 3);
 
             if (score > bestScore)
             {
                 bestScore = score;
-
-                bestMoves.Clear();
-
-                bestMoves.Add(move);
+                bestMove = move;
             }
-            else if (score == bestScore)
-            {
-                bestMoves.Add(move);
-            }
+
+            alpha = Math.Max(alpha, bestScore);
         }
 
-
-        if (bestMoves.Count == 0)
-        {
-            return legalMoves[
-                Random.Next(
-                    legalMoves.Count
-                )
-            ];
-        }
-
-
-        return bestMoves[
-            Random.Next(
-                bestMoves.Count
-            )
-        ];
+        return bestMove;
     }
 
+    // =========================================================
+    // MINIMAX + ALPHA-BETA
+    // =========================================================
+
+    private static int Search(
+        ChessGame game,
+        int depth,
+        int alpha,
+        int beta,
+        PieceColor aiColor)
+    {
+        // =====================================================
+        // CHECK TERMINAL STATE
+        // =====================================================
+
+        PieceColor currentColor = game.SideToMove;
+
+        bool isCheck = CheckDetector.IsInCheck(
+            game.Board,
+            currentColor
+        );
+
+        List<Move> legalMoves = GetLegalMoves(
+            game,
+            currentColor
+        );
+
+        // =====================================================
+        // CHECKMATE / STALEMATE
+        // =====================================================
+
+        if (legalMoves.Count == 0)
+        {
+            if (isCheck)
+            {
+                if (currentColor == aiColor)
+                {
+                    return -CheckmateScore;
+                }
+
+                return CheckmateScore;
+            }
+
+            return 0;
+        }
+
+        legalMoves = OrderMoves(
+            game,
+            legalMoves,
+            currentColor
+        );
+
+        // =====================================================
+        // DEPTH LIMIT
+        // =====================================================
+
+        if (depth <= 0)
+        {
+            return EvaluatePosition(
+                game,
+                aiColor
+            );
+        }
+
+        // =====================================================
+        // MAXIMIZING PLAYER
+        // =====================================================
+
+        if (currentColor == aiColor)
+        {
+            int maxScore = -Infinity;
+
+            foreach (Move move in legalMoves)
+            {
+                Piece? movingPiece =
+                    game.Board.GetPiece(move.From);
+
+                if (movingPiece == null)
+                    continue;
+
+                PieceType? promotionType =
+                    IsPromotion(movingPiece, move, currentColor)
+                        ? PieceType.Queen
+                        : null;
+
+                if (!game.TryMoveForSearch(
+                        move,
+                        currentColor,
+                        promotionType))
+                {
+                    continue;
+                }
+
+                int score;
+
+                try
+                {
+                    score = Search(
+                        game,
+                        depth - 1,
+                        alpha,
+                        beta,
+                        aiColor
+                    );
+                }
+                finally
+                {
+                    game.UndoSearchMove();
+                }
+
+                maxScore = Math.Max(maxScore, score);
+
+                alpha = Math.Max(alpha, maxScore);
+
+                // -------------------------------------------------
+                // ALPHA-BETA PRUNING
+                // -------------------------------------------------
+
+                if (beta <= alpha)
+                    break;
+            }
+
+            return maxScore;
+        }
+
+        // =====================================================
+        // MINIMIZING PLAYER
+        // =====================================================
+
+        else
+        {
+            int minScore = Infinity;
+
+            foreach (Move move in legalMoves)
+            {
+                Piece? movingPiece =
+                    game.Board.GetPiece(move.From);
+
+                if (movingPiece == null)
+                    continue;
+
+                PieceType? promotionType =
+                    IsPromotion(movingPiece, move, currentColor)
+                        ? PieceType.Queen
+                        : null;
+
+                if (!game.TryMoveForSearch(
+                        move,
+                        currentColor,
+                        promotionType))
+                {
+                    continue;
+                }
+
+                int score;
+
+                try
+                {
+                    score = Search(
+                        game,
+                        depth - 1,
+                        alpha,
+                        beta,
+                        aiColor
+                    );
+                }
+                finally
+                {
+                    game.UndoSearchMove();
+                }
+
+                minScore = Math.Min(minScore, score);
+
+                beta = Math.Min(beta, minScore);
+
+                // -------------------------------------------------
+                // ALPHA-BETA PRUNING
+                // -------------------------------------------------
+
+                if (beta <= alpha)
+                    break;
+            }
+
+            return minScore;
+        }
+    }
 
     // =========================================================
     // GET LEGAL MOVES
@@ -109,9 +317,7 @@ public static class ChessAINormal
         ChessGame game,
         PieceColor color)
     {
-        List<Move> legalMoves =
-            new List<Move>();
-
+        List<Move> legalMoves = new List<Move>();
 
         for (int fromRow = 0;
              fromRow < Board.Size;
@@ -121,18 +327,12 @@ public static class ChessAINormal
                  fromColumn < Board.Size;
                  fromColumn++)
             {
-                Position from =
-                    new Position(
-                        fromRow,
-                        fromColumn
-                    );
+                Position from = new Position(
+                    fromRow,
+                    fromColumn
+                );
 
-
-                Piece? piece =
-                    game.Board.GetPiece(
-                        from
-                    );
-
+                Piece? piece = game.Board.GetPiece(from);
 
                 if (piece == null ||
                     piece.Color != color)
@@ -140,7 +340,6 @@ public static class ChessAINormal
                     continue;
                 }
 
-
                 for (int toRow = 0;
                      toRow < Board.Size;
                      toRow++)
@@ -149,388 +348,74 @@ public static class ChessAINormal
                          toColumn < Board.Size;
                          toColumn++)
                     {
-                        Position to =
-                            new Position(
-                                toRow,
-                                toColumn
-                            );
-
+                        Position to = new Position(
+                            toRow,
+                            toColumn
+                        );
 
                         if (from == to)
+                            continue;
+
+                        Piece? target = game.Board.GetPiece(to);
+
+                        // Never capture the opponent's King.
+                        if (target != null &&
+                            target.Type == PieceType.King &&
+                            target.Color != color)
                         {
                             continue;
                         }
 
+                        Move move = new Move(from, to);
 
-                        Move move =
-                            new Move(
-                                from,
-                                to
-                            );
+                        PieceType? promotionType =
+                            IsPromotion(piece, move, color)
+                                ? PieceType.Queen
+                                : null;
 
-
-                        // =================================================
-                        // NORMAL MOVE
-                        // =================================================
-
-                        if (game.TryMove(
+                        if (game.TryMoveForSearch(
                                 move,
-                                color
-                            ))
+                                color,
+                                promotionType))
                         {
-                            legalMoves.Add(
-                                move
-                            );
+                            legalMoves.Add(move);
 
-                            game.UndoMove();
-
-                            continue;
-                        }
-
-
-                        // =================================================
-                        // PROMOTION
-                        // =================================================
-
-                        if (piece.Type ==
-                                PieceType.Pawn &&
-                            PawnPromotion.CanPromote(
-                                to,
-                                color
-                            ))
-                        {
-                            PieceType[] promotionTypes =
-                            {
-                                PieceType.Queen,
-                                PieceType.Rook,
-                                PieceType.Bishop,
-                                PieceType.Knight
-                            };
-
-
-                            foreach (
-                                PieceType promotionType
-                                in promotionTypes)
-                            {
-                                if (game.TryMove(
-                                        move,
-                                        color,
-                                        promotionType
-                                    ))
-                                {
-                                    legalMoves.Add(
-                                        move
-                                    );
-
-                                    game.UndoMove();
-
-                                    break;
-                                }
-                            }
+                            game.UndoSearchMove();
                         }
                     }
                 }
             }
         }
-
 
         return legalMoves;
     }
 
-
     // =========================================================
-    // EVALUATE MOVE
+    // PROMOTION CHECK
     // =========================================================
 
-    private static int EvaluateMove(
-        ChessGame game,
+    private static bool IsPromotion(
+        Piece piece,
         Move move,
         PieceColor color)
     {
-        Piece? movingPiece =
-            game.Board.GetPiece(
-                move.From
-            );
+        return piece.Type == PieceType.Pawn &&
+               PawnPromotion.CanPromote(
+                   move.To,
+                   color
+               );
+    }
 
+    // =========================================================
+    // POSITION EVALUATION
+    // =========================================================
 
-        if (movingPiece == null)
-        {
-            return int.MinValue;
-        }
-
-
-        Piece? capturedPiece =
-            game.Board.GetPiece(
-                move.To
-            );
-
-
+    private static int EvaluatePosition(
+        ChessGame game,
+        PieceColor perspective)
+    {
         int score = 0;
 
-
-        // =========================================================
-        // DIRECT CAPTURE VALUE
-        // =========================================================
-
-        if (capturedPiece != null)
-        {
-            score +=
-                GetPieceValue(
-                    capturedPiece.Type
-                );
-        }
-
-
-        // =========================================================
-        // PROMOTION VALUE
-        // =========================================================
-
-        if (movingPiece.Type ==
-                PieceType.Pawn &&
-            PawnPromotion.CanPromote(
-                move.To,
-                color
-            ))
-        {
-            score += 900;
-        }
-
-
-        // =========================================================
-        // MAKE MOVE
-        // =========================================================
-
-        if (!game.TryMove(
-                move,
-                color
-            ))
-        {
-            return int.MinValue;
-        }
-
-
-        PieceColor opponent =
-            color == PieceColor.White
-                ? PieceColor.Black
-                : PieceColor.White;
-
-
-        // =========================================================
-        // CHECK
-        // =========================================================
-
-        bool givesCheck =
-            CheckDetector.IsInCheck(
-                game.Board,
-                opponent
-            );
-
-
-        if (givesCheck)
-        {
-            score += 500;
-        }
-
-
-        // =========================================================
-        // CHECKMATE
-        // =========================================================
-
-        bool givesCheckmate =
-            CheckmateDetector.IsCheckmate(
-                game.Board,
-                opponent
-            );
-
-
-        if (givesCheckmate)
-        {
-            score += 10000;
-        }
-
-
-        // =========================================================
-        // PIECE SAFETY
-        // =========================================================
-
-        if (IsPieceImmediatelyCapturable(
-            game,
-            move.To,
-            opponent
-        ))
-        {
-            int movingPieceValue =
-                GetPieceValue(
-                    movingPiece.Type
-                );
-
-            int capturedPieceValue =
-                capturedPiece != null
-                    ? GetPieceValue(
-                        capturedPiece.Type
-                    )
-                    : 0;
-
-
-            // ---------------------------------------------------------
-            // NORMAL EXCHANGE
-            // ---------------------------------------------------------
-
-            if (capturedPieceValue >=
-                movingPieceValue * 70 / 100)
-            {
-                score -=
-                    movingPieceValue / 10;
-            }
-
-            // ---------------------------------------------------------
-            // BAD TRADE
-            // ---------------------------------------------------------
-
-            else
-            {
-                score -=
-                    movingPieceValue / 2;
-            }
-        }
-
-
-        // =========================================================
-        // UNDO TEST MOVE
-        // =========================================================
-
-        game.UndoMove();
-
-
-        // =========================================================
-        // SMALL RANDOM FACTOR
-        // =========================================================
-
-        score +=
-            Random.Next(
-                0,
-                10
-            );
-
-
-        return score;
-    }
-
-
-    // =========================================================
-    // GET OPPONENT BEST CAPTURE
-    // =========================================================
-
-    private static int GetOpponentBestCaptureValue(
-        ChessGame game,
-        PieceColor opponent)
-    {
-        int bestCapture =
-            0;
-
-
-        for (int fromRow = 0;
-             fromRow < Board.Size;
-             fromRow++)
-        {
-            for (int fromColumn = 0;
-                 fromColumn < Board.Size;
-                 fromColumn++)
-            {
-                Position from =
-                    new Position(
-                        fromRow,
-                        fromColumn
-                    );
-
-
-                Piece? attackingPiece =
-                    game.Board.GetPiece(
-                        from
-                    );
-
-
-                if (attackingPiece == null ||
-                    attackingPiece.Color != opponent)
-                {
-                    continue;
-                }
-
-
-                for (int toRow = 0;
-                     toRow < Board.Size;
-                     toRow++)
-                {
-                    for (int toColumn = 0;
-                         toColumn < Board.Size;
-                         toColumn++)
-                    {
-                        Position to =
-                            new Position(
-                                toRow,
-                                toColumn
-                            );
-
-
-                        Piece? target =
-                            game.Board.GetPiece(
-                                to
-                            );
-
-
-                        if (target == null ||
-                            target.Color == opponent)
-                        {
-                            continue;
-                        }
-
-
-                        Move captureMove =
-                            new Move(
-                                from,
-                                to
-                            );
-
-
-                        if (game.TryMove(
-                                captureMove,
-                                opponent
-                            ))
-                        {
-                            int value =
-                                GetPieceValue(
-                                    target.Type
-                                );
-
-
-                            if (value > bestCapture)
-                            {
-                                bestCapture =
-                                    value;
-                            }
-
-
-                            game.UndoMove();
-                        }
-                    }
-                }
-            }
-        }
-
-
-        return bestCapture;
-    }
-
-
-    // =========================================================
-    // CHECK IMMEDIATE CAPTURE
-    // =========================================================
-
-    private static bool IsPieceImmediatelyCapturable(
-        ChessGame game,
-        Position target,
-        PieceColor opponent)
-    {
         for (int row = 0;
              row < Board.Size;
              row++)
@@ -539,46 +424,199 @@ public static class ChessAINormal
                  column < Board.Size;
                  column++)
             {
-                Position from =
-                    new Position(
+                Piece? piece = game.Board.GetPiece(
+                    new Position(row, column)
+                );
+
+                if (piece == null)
+                    continue;
+
+                int value = GetPieceValue(piece.Type);
+
+                int positionBonus =
+                    GetPositionBonus(
+                        piece,
                         row,
                         column
                     );
 
+                int pieceScore = value + positionBonus;
 
-                Piece? piece =
-                    game.Board.GetPiece(
-                        from
-                    );
-
-
-                if (piece == null ||
-                    piece.Color != opponent)
+                if (piece.Color == perspective)
                 {
-                    continue;
+                    score += pieceScore;
                 }
-
-
-                Move captureAttempt =
-                    new Move(
-                        from,
-                        target
-                    );
-
-
-                if (game.TryMove(
-                        captureAttempt,
-                        opponent
-                    ))
+                else
                 {
-                    game.UndoMove();
-
-                    return true;
+                    score -= pieceScore;
                 }
             }
         }
 
+        // =====================================================
+        // KING SAFETY
+        // =====================================================
 
-        return false;
+        if (CheckDetector.IsInCheck(
+                game.Board,
+                perspective))
+        {
+            score -= 100;
+        }
+
+        PieceColor opponent =
+            GetOpponent(perspective);
+
+        if (CheckDetector.IsInCheck(
+                game.Board,
+                opponent))
+        {
+            score += 100;
+        }
+
+        return score;
+    }
+
+    // =========================================================
+    // POSITION BONUS
+    // =========================================================
+
+    private static int GetPositionBonus(
+        Piece piece,
+        int row,
+        int column)
+    {
+        int centerDistance =
+            Math.Min(
+                Math.Abs(row - 3),
+                Math.Abs(row - 4)
+            )
+            +
+            Math.Min(
+                Math.Abs(column - 3),
+                Math.Abs(column - 4)
+            );
+
+        int centerBonus =
+            Math.Max(0, 6 - centerDistance);
+
+        switch (piece.Type)
+        {
+            case PieceType.Pawn:
+            {
+                int advancement =
+                    piece.Color == PieceColor.White
+                        ? 6 - row
+                        : row - 1;
+
+                int score =
+                    advancement * 8;
+
+                if (column == 3 || column == 4)
+                {
+                    score += advancement * 10;
+                }
+
+                score += centerBonus * 2;
+
+                if (advancement >= 4)
+                {
+                    score += 25;
+                }
+
+                return score;
+            }
+
+            case PieceType.Knight:
+                return centerBonus * 8;
+
+            case PieceType.Bishop:
+                return centerBonus * 5;
+
+            case PieceType.Rook:
+                return centerBonus * 2;
+
+            case PieceType.Queen:
+                return centerBonus * 2;
+
+            case PieceType.King:
+            {
+                int homeRow =
+                    piece.Color == PieceColor.White
+                        ? 7
+                        : 0;
+
+                int score =
+                    -centerBonus * 3;
+
+                if (row == homeRow &&
+                    (column == 2 || column == 6))
+                {
+                    score += 30;
+                }
+
+                return score;
+            }
+
+            default:
+                return 0;
+        }
+    }
+
+    // =========================================================
+    // OPPONENT
+    // =========================================================
+
+    private static PieceColor GetOpponent(PieceColor color)
+    {
+        return color == PieceColor.White
+            ? PieceColor.Black
+            : PieceColor.White;
+    }
+
+    // =========================================================
+    // MOVE ORDERING
+    // =========================================================
+
+    private static List<Move> OrderMoves(
+        ChessGame game,
+        List<Move> moves,
+        PieceColor color)
+    {
+        return moves
+            .OrderByDescending(move =>
+            {
+                Piece? movingPiece =
+                    game.Board.GetPiece(move.From);
+
+                Piece? capturedPiece =
+                    game.Board.GetPiece(move.To);
+
+                if (movingPiece == null)
+                    return int.MinValue;
+
+                int score = 0;
+
+                if (capturedPiece != null)
+                {
+                    score +=
+                        GetPieceValue(capturedPiece.Type) * 10 -
+                        GetPieceValue(movingPiece.Type);
+                }
+
+                if (IsPromotion(movingPiece, move, color))
+                {
+                    score += 9000;
+                }
+
+                score += GetPositionBonus(
+                    movingPiece,
+                    move.To.Row,
+                    move.To.Column
+                );
+
+                return score;
+            })
+            .ToList();
     }
 }

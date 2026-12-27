@@ -1,5 +1,6 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Documents;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
@@ -20,6 +21,12 @@ namespace ChessGame.Avalonia;
 
 public partial class MainWindow : Window
 {
+    private bool isFullScreen = false;
+
+    private bool showCheck = false;
+
+    private WindowState previousWindowState = WindowState.Normal;
+
     private ChessGame.Core.Game.ChessGame _game;
 
     private enum GameMode
@@ -30,6 +37,7 @@ public partial class MainWindow : Window
 
     private enum AIDifficulty
     {
+        RNG,
         Easy,
         Normal,
         Hard,
@@ -48,6 +56,15 @@ public partial class MainWindow : Window
 
     private AIDifficulty? selectedDifficulty = null;
 
+    private bool hasUsedUndo = false;
+
+    private string selectedBoardTheme = "Classic";
+
+    private bool isInitializing = true;
+
+    private readonly HashSet<string> unlockedBoardThemes =
+        new(StringComparer.OrdinalIgnoreCase);
+
     private PlayerColorChoice? selectedPlayerColor = null;
 
     private PlayerColorChoice? actualPlayerColor;
@@ -59,6 +76,40 @@ public partial class MainWindow : Window
     private Position? lastMoveFrom = null;
 
     private Position? lastMoveTo = null;
+
+    private void MainWindow_KeyDown(
+        object? sender,
+        KeyEventArgs e)
+    {
+        if (e.Key == Key.F11)
+        {
+            ToggleFullScreen();
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Escape && isFullScreen)
+        {
+            ToggleFullScreen();
+            e.Handled = true;
+        }
+    }
+
+    private void ToggleFullScreen()
+    {
+        if (!isFullScreen)
+        {
+            previousWindowState = WindowState;
+
+            WindowState = WindowState.FullScreen;
+
+            isFullScreen = true;
+        }
+        else
+        {
+            WindowState = previousWindowState;
+
+            isFullScreen = false;
+        }
+    }
 
     private void ShowMainMenu()
     {
@@ -110,6 +161,13 @@ public partial class MainWindow : Window
         AIStartButton.IsEnabled = false;
     }
 
+    private void QuitButton_Click(
+        object? sender,
+        RoutedEventArgs e)
+    {
+        Close();
+    }
+
     private void DifficultyComboBox_SelectionChanged(
         object? sender,
         SelectionChangedEventArgs e)
@@ -119,6 +177,9 @@ public partial class MainWindow : Window
             selectedDifficulty =
                 item.Tag?.ToString() switch
                 {
+                    "RNG" =>
+                        AIDifficulty.RNG,
+
                     "Easy" =>
                         AIDifficulty.Easy,
 
@@ -198,6 +259,10 @@ public partial class MainWindow : Window
         // CREATE NEW GAME
         // =========================================================
 
+        hasUsedUndo = false;
+
+        UpdateUndoButtonStyle();
+
         _game =
             new ChessGame.Core.Game.ChessGame();
 
@@ -276,6 +341,7 @@ public partial class MainWindow : Window
             GameModeTitleText.Text =
                 selectedDifficulty switch
                 {
+                    AIDifficulty.RNG    => "RNG",
                     AIDifficulty.Easy   => "EASY",
                     AIDifficulty.Normal => "NORMAL",
                     AIDifficulty.Hard   => "HARD",
@@ -453,6 +519,15 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
 
+        LoadUnlockedBoardThemes();
+
+        UpdateBoardThemeOptions();
+
+        ShowCheckToggle.IsCheckedChanged +=
+            ShowCheckToggle_Changed;
+
+        this.KeyDown += MainWindow_KeyDown;
+
         BoardArea.SizeChanged += BoardArea_SizeChanged;
 
         LegalMovesToggle.IsCheckedChanged +=
@@ -491,6 +566,394 @@ public partial class MainWindow : Window
         PreviousHistoryButton.IsEnabled = false;
         NextHistoryButton.IsEnabled = false;
 
+        isInitializing = false;
+
+    }
+
+    // =========================================================
+    // GET CHECK HIGHLIGHT POSITIONS
+    // =========================================================
+
+    private HashSet<Position> GetCheckHighlightPositions(
+        ChessGame.Core.Game.ChessGame gameToDisplay)
+    {
+        HashSet<Position> positions = new();
+
+        if (!showCheck || viewingHistory)
+        {
+            return positions;
+        }
+
+        // =====================================================
+        // DETERMINE WHICH KING TO HIGHLIGHT
+        // =====================================================
+
+        PieceColor targetColor;
+
+        if (selectedGameMode == GameMode.AI)
+        {
+            if (!actualPlayerColor.HasValue)
+            {
+                return positions;
+            }
+
+            targetColor =
+                actualPlayerColor.Value == PlayerColorChoice.White
+                    ? PieceColor.White
+                    : PieceColor.Black;
+        }
+        else
+        {
+            // Local Player:
+            // Highlight the side whose turn it is.
+            targetColor = gameToDisplay.SideToMove;
+        }
+
+        // =====================================================
+        // FIND KING
+        // =====================================================
+
+        Position? kingPosition = null;
+
+        for (int row = 0; row < 8; row++)
+        {
+            for (int col = 0; col < 8; col++)
+            {
+                Position position = new(row, col);
+
+                Piece? piece =
+                    gameToDisplay.Board.GetPiece(position);
+
+                if (piece != null &&
+                    piece.Type == PieceType.King &&
+                    piece.Color == targetColor)
+                {
+                    kingPosition = position;
+                    break;
+                }
+            }
+
+            if (kingPosition.HasValue)
+            {
+                break;
+            }
+        }
+
+        if (!kingPosition.HasValue)
+        {
+            return positions;
+        }
+
+        Position king = kingPosition.Value;
+
+        // =====================================================
+        // FIND ALL CHECKING PIECES
+        // =====================================================
+
+        for (int row = 0; row < 8; row++)
+        {
+            for (int col = 0; col < 8; col++)
+            {
+                Position attackerPosition = new(row, col);
+
+                Piece? attacker =
+                    gameToDisplay.Board.GetPiece(
+                        attackerPosition
+                    );
+
+                if (attacker == null ||
+                    attacker.Color == targetColor)
+                {
+                    continue;
+                }
+
+                if (!IsPieceAttackingKing(
+                        gameToDisplay,
+                        attackerPosition,
+                        king))
+                {
+                    continue;
+                }
+
+                // =================================================
+                // HIGHLIGHT ATTACKING PIECE
+                // =================================================
+
+                positions.Add(attackerPosition);
+
+                // =================================================
+                // HIGHLIGHT KING
+                // =================================================
+
+                positions.Add(king);
+
+                // =================================================
+                // HIGHLIGHT PATH FOR SLIDING PIECES
+                // =================================================
+
+                if (attacker.Type == PieceType.Bishop ||
+                    attacker.Type == PieceType.Rook ||
+                    attacker.Type == PieceType.Queen)
+                {
+                    int rowDirection =
+                        Math.Sign(
+                            king.Row - attackerPosition.Row
+                        );
+
+                    int columnDirection =
+                        Math.Sign(
+                            king.Column - attackerPosition.Column
+                        );
+
+                    int currentRow =
+                        attackerPosition.Row + rowDirection;
+
+                    int currentColumn =
+                        attackerPosition.Column + columnDirection;
+
+                    while (
+                        currentRow != king.Row ||
+                        currentColumn != king.Column)
+                    {
+                        positions.Add(
+                            new Position(
+                                currentRow,
+                                currentColumn
+                            )
+                        );
+
+                        currentRow += rowDirection;
+                        currentColumn += columnDirection;
+                    }
+                }
+            }
+        }
+
+        return positions;
+    }
+
+
+    // =========================================================
+    // CHECK WHETHER A PIECE IS ATTACKING THE KING
+    // =========================================================
+
+    private bool IsPieceAttackingKing(
+        ChessGame.Core.Game.ChessGame gameToDisplay,
+        Position attackerPosition,
+        Position kingPosition)
+    {
+        Piece? attacker =
+            gameToDisplay.Board.GetPiece(
+                attackerPosition
+            );
+
+        if (attacker == null)
+        {
+            return false;
+        }
+
+        int rowDifference =
+            kingPosition.Row - attackerPosition.Row;
+
+        int columnDifference =
+            kingPosition.Column - attackerPosition.Column;
+
+        int absRow =
+            Math.Abs(rowDifference);
+
+        int absColumn =
+            Math.Abs(columnDifference);
+
+        // =====================================================
+        // PAWN
+        // =====================================================
+
+        if (attacker.Type == PieceType.Pawn)
+        {
+            int attackDirection =
+                attacker.Color == PieceColor.White
+                    ? -1
+                    : 1;
+
+            return
+                rowDifference == attackDirection &&
+                absColumn == 1;
+        }
+
+        // =====================================================
+        // KNIGHT
+        // =====================================================
+
+        if (attacker.Type == PieceType.Knight)
+        {
+            return
+                (absRow == 2 && absColumn == 1) ||
+                (absRow == 1 && absColumn == 2);
+        }
+
+        // =====================================================
+        // KING
+        // =====================================================
+
+        if (attacker.Type == PieceType.King)
+        {
+            return
+                Math.Max(absRow, absColumn) == 1;
+        }
+
+        // =====================================================
+        // BISHOP
+        // =====================================================
+
+        if (attacker.Type == PieceType.Bishop)
+        {
+            if (absRow != absColumn)
+            {
+                return false;
+            }
+
+            return IsCheckPathClear(
+                gameToDisplay,
+                attackerPosition,
+                kingPosition
+            );
+        }
+
+        // =====================================================
+        // ROOK
+        // =====================================================
+
+        if (attacker.Type == PieceType.Rook)
+        {
+            if (rowDifference != 0 &&
+                columnDifference != 0)
+            {
+                return false;
+            }
+
+            return IsCheckPathClear(
+                gameToDisplay,
+                attackerPosition,
+                kingPosition
+            );
+        }
+
+        // =====================================================
+        // QUEEN
+        // =====================================================
+
+        if (attacker.Type == PieceType.Queen)
+        {
+            bool isDiagonal =
+                absRow == absColumn;
+
+            bool isStraight =
+                rowDifference == 0 ||
+                columnDifference == 0;
+
+            if (!isDiagonal && !isStraight)
+            {
+                return false;
+            }
+
+            return IsCheckPathClear(
+                gameToDisplay,
+                attackerPosition,
+                kingPosition
+            );
+        }
+
+        return false;
+    }
+
+
+    // =========================================================
+    // CHECK WHETHER SLIDING PIECE PATH IS CLEAR
+    // =========================================================
+
+    private bool IsCheckPathClear(
+        ChessGame.Core.Game.ChessGame gameToDisplay,
+        Position from,
+        Position to)
+    {
+        int rowDirection =
+            Math.Sign(to.Row - from.Row);
+
+        int columnDirection =
+            Math.Sign(to.Column - from.Column);
+
+        int currentRow =
+            from.Row + rowDirection;
+
+        int currentColumn =
+            from.Column + columnDirection;
+
+        while (
+            currentRow != to.Row ||
+            currentColumn != to.Column)
+        {
+            Position currentPosition =
+                new Position(
+                    currentRow,
+                    currentColumn
+                );
+
+            if (gameToDisplay.Board.GetPiece(
+                    currentPosition) != null)
+            {
+                return false;
+            }
+
+            currentRow += rowDirection;
+            currentColumn += columnDirection;
+        }
+
+        return true;
+    }
+
+    // =====================================================
+    // BOARD THEME COLORS
+    // =====================================================
+
+    private (Color Light, Color Dark) GetBoardThemeColors()
+    {
+        return selectedBoardTheme switch
+        {
+            "Marble" => (
+                Color.Parse("#E8E8E8"),
+                Color.Parse("#929292")
+            ),
+
+            "Ivory" => (
+                Color.Parse("#F0EAD6"),
+                Color.Parse("#B8A88A")
+            ),
+
+            "Green" => (
+                Color.Parse("#E8EDCE"),
+                Color.Parse("#779556")
+            ),
+
+            "Bronze" => (
+                Color.Parse("#EAD0A5"),
+                Color.Parse("#A97142")
+            ),
+
+            "Silver" => (
+                Color.Parse("#E1E5EA"),
+                Color.Parse("#8795A5")
+            ),
+
+            "Gold" => (
+                Color.Parse("#F5E6B8"),
+                Color.Parse("#C49A42")
+            ),
+
+            _ => (
+                Color.Parse("#F0D9B5"),
+                Color.Parse("#B58863")
+            )
+        };
     }
 
     // =========================================================
@@ -537,6 +1000,15 @@ public partial class MainWindow : Window
         }
 
         // =========================================================
+        // CALCULATE CHECK HIGHLIGHT POSITIONS
+        // =========================================================
+
+        HashSet<Position> checkHighlightPositions =
+            GetCheckHighlightPositions(
+                gameToDisplay
+            );
+
+        // =========================================================
         // CREATE BOARD SQUARES
         // =========================================================
 
@@ -558,10 +1030,12 @@ public partial class MainWindow : Window
                 // BASE SQUARE COLOR
                 // =========================================================
 
+                var themeColors = GetBoardThemeColors();
+
                 Color baseColor =
                     (row + col) % 2 == 0
-                        ? Color.Parse("#F0D9B5")
-                        : Color.Parse("#B58863");
+                        ? themeColors.Light
+                        : themeColors.Dark;
 
                 // =========================================================
                 // LAST MOVE HIGHLIGHT
@@ -672,6 +1146,38 @@ public partial class MainWindow : Window
                         );
                 }
 
+                // =========================================================
+                // SHOW CHECK HIGHLIGHT
+                // =========================================================
+
+                if (checkHighlightPositions.Contains(position))
+                {
+                    bool isPurpleLegalMove =
+                        !viewingHistory &&
+                        showLegalMoves &&
+                        legalMovePositions.Contains(position) &&
+                        !castlingMovePositions.Contains(position) &&
+                        !(selectedPosition.HasValue &&
+                        selectedPosition.Value == position);
+
+                    bool isSelectedSquare =
+                        selectedPosition.HasValue &&
+                        selectedPosition.Value == position;
+
+                    if (!isPurpleLegalMove && !isSelectedSquare)
+                    {
+                        Color checkColor =
+                            (row + col) % 2 == 0
+                                ? Color.Parse("#F5B8B8")
+                                : Color.Parse("#D98282");
+
+                        square.Background =
+                            new SolidColorBrush(
+                                checkColor
+                            );
+                    }
+                }
+
                 // =================================================
                 // CLICK
                 // =================================================
@@ -745,6 +1251,162 @@ public partial class MainWindow : Window
 
     }
 
+    private void BoardThemeComboBox_SelectionChanged(
+        object? sender,
+        SelectionChangedEventArgs e)
+    {
+        if (isInitializing)
+            return;
+
+        if (BoardThemeComboBox.SelectedItem is not ComboBoxItem selectedItem)
+            return;
+
+        string theme = selectedItem.Tag?.ToString() ?? "Classic";
+
+        if (!IsBoardThemeUnlocked(theme))
+            return;
+
+        selectedBoardTheme = theme;
+
+        CreateBoard();
+    }
+    private bool IsBoardThemeUnlocked(string theme)
+    {
+        if (theme == "Classic" ||
+            theme == "Marble" ||
+            theme == "Ivory" ||
+            theme == "Green")
+        {
+            return true;
+        }
+
+        return unlockedBoardThemes.Contains(theme);
+    }
+
+    // =====================================================
+    // BOARD THEME UNLOCK SYSTEM
+    // =====================================================
+
+    private string GetBoardThemeSavePath()
+    {
+        string folder = Path.Combine(
+            Environment.GetFolderPath(
+                Environment.SpecialFolder.LocalApplicationData
+            ),
+            "ChessGame"
+        );
+
+        Directory.CreateDirectory(folder);
+
+        return Path.Combine(
+            folder,
+            "unlocked-board-themes.txt"
+        );
+    }
+
+    // =====================================================
+    // LOAD UNLOCKED THEMES
+    // =====================================================
+
+    private void LoadUnlockedBoardThemes()
+    {
+        try
+        {
+            string path = GetBoardThemeSavePath();
+
+            if (!File.Exists(path))
+                return;
+
+            foreach (string theme in File.ReadAllLines(path))
+            {
+                if (theme == "Bronze" || theme == "Silver" || theme == "Gold")
+                {
+                    unlockedBoardThemes.Add(theme);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine(
+                $"Failed to load board themes: {ex.Message}"
+            );
+        }
+    }
+
+    // =====================================================
+    // SAVE UNLOCKED THEMES
+    // =====================================================
+
+    private void SaveUnlockedBoardThemes()
+    {
+        try
+        {
+            string path = GetBoardThemeSavePath();
+
+            File.WriteAllLines(
+                path,
+                unlockedBoardThemes
+                .Where(theme =>
+                    theme == "Bronze" ||
+                    theme == "Silver" ||
+                    theme == "Gold")
+                    .OrderBy(theme => theme)
+            );
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine(
+                $"Failed to save board themes: {ex.Message}"
+            );
+        }
+    }
+
+    // =====================================================
+    // UPDATE THEME OPTIONS
+    // =====================================================
+
+    private void UpdateBoardThemeOptions()
+    {
+        foreach (
+            ComboBoxItem item in
+            BoardThemeComboBox.Items.OfType<ComboBoxItem>()
+        )
+        {
+            string theme = item.Tag?.ToString() ?? "";
+
+            bool unlocked = IsBoardThemeUnlocked(theme);
+
+            item.IsEnabled = unlocked;
+
+            if (item.Content is StackPanel panel &&
+                panel.Children.Count > 0 &&
+                panel.Children[0] is TextBlock nameText)
+            {
+                nameText.Text = unlocked
+                    ? theme
+                    : $"{theme} (Locked)";
+            }
+        }
+    }
+
+    // =====================================================
+    // UNLOCK THEME
+    // =====================================================
+
+    private void UnlockBoardTheme(string theme)
+    {
+        if (!unlockedBoardThemes.Add(theme))
+            return;
+
+        SaveUnlockedBoardThemes();
+
+        UpdateBoardThemeOptions();
+
+        Debug.WriteLine(
+            $"Board theme unlocked: {theme}"
+        );
+    }
+
     private void LegalMovesToggle_IsCheckedChanged(
         object? sender,
         RoutedEventArgs e)
@@ -752,19 +1414,19 @@ public partial class MainWindow : Window
         showLegalMoves =
             LegalMovesToggle.IsChecked == true;
 
-        if (!showLegalMoves)
-        {
-            legalMovePositions.Clear();
-            castlingMovePositions.Clear();
-        }
-        else if (selectedPosition.HasValue)
-        {
-            UpdateLegalMovePositions(
-                selectedPosition.Value
-            );
-        }
+        CreateBoard();
+        UpdateCapturedPieces();
+    }
+
+    private void ShowCheckToggle_Changed(
+        object? sender,
+        RoutedEventArgs e)
+    {
+        showCheck =
+            ShowCheckToggle.IsChecked == true;
 
         CreateBoard();
+
         UpdateCapturedPieces();
     }
 
@@ -834,11 +1496,6 @@ public partial class MainWindow : Window
     {
         legalMovePositions.Clear();
         castlingMovePositions.Clear();
-
-        if (!showLegalMoves)
-        {
-            return;
-        }
 
         Piece? piece =
             _game.Board.GetPiece(from);
@@ -1789,6 +2446,11 @@ public partial class MainWindow : Window
             lastMoveTo =
                 move.To;
 
+            await AnimateMoveOnBoard(
+                move.From,
+                move.To
+            );
+
             selectedPosition =
                 null;
 
@@ -1816,6 +2478,11 @@ public partial class MainWindow : Window
             // =====================================================
 
             CreateBoard();
+
+            if (SoundEffectsToggle.IsChecked == true)
+            {
+                ChessSoundPlayer.Play(result.Value);
+            }
 
             UpdateMoveHistory();
 
@@ -3283,6 +3950,9 @@ public partial class MainWindow : Window
 
         if (selectedGameMode == GameMode.AI)
         {
+
+            bool wasGameOver = gameOver;
+
             // -----------------------------------------------------
             // SAFETY CHECK
             // -----------------------------------------------------
@@ -3372,14 +4042,50 @@ public partial class MainWindow : Window
                 return;
             }
 
-
             // =====================================================
             // NORMAL AI MODE UNDO
             // =====================================================
 
-            if (moveCount >= 2)
+            if (wasGameOver)
             {
                 // -------------------------------------------------
+                // GAME OVER:
+                // UNDO THE LAST MOVE FIRST
+                // -------------------------------------------------
+
+                bool firstUndoSuccess =
+                    _game.UndoMove();
+
+                Console.WriteLine(
+                    $"First undo: {firstUndoSuccess}"
+                );
+
+                // -------------------------------------------------
+                // IF IT IS STILL AI'S TURN,
+                // UNDO ONE MORE PLAYER MOVE
+                // -------------------------------------------------
+
+                if (firstUndoSuccess &&
+                    _game.SideToMove == aiColor)
+                {
+                    bool secondUndoSuccess =
+                        _game.UndoMove();
+
+                    Console.WriteLine(
+                        $"Second undo: {secondUndoSuccess}"
+                    );
+                }
+
+                if (firstUndoSuccess)
+                {
+                    hasUsedUndo = true;
+                    UpdateUndoButtonStyle();
+                }
+            }
+            else if (moveCount >= 2)
+            {
+                // -------------------------------------------------
+                // NORMAL GAME:
                 // UNDO AI MOVE
                 // -------------------------------------------------
 
@@ -3389,7 +4095,6 @@ public partial class MainWindow : Window
                 Console.WriteLine(
                     $"AI move undo: {aiUndoSuccess}"
                 );
-
 
                 // -------------------------------------------------
                 // UNDO PLAYER MOVE
@@ -3402,23 +4107,10 @@ public partial class MainWindow : Window
                     $"Player move undo: {playerUndoSuccess}"
                 );
 
-
-                // -------------------------------------------------
-                // VERIFY
-                // -------------------------------------------------
-
-                if (aiUndoSuccess &&
-                    playerUndoSuccess)
+                if (aiUndoSuccess || playerUndoSuccess)
                 {
-                    Console.WriteLine(
-                        "Player + AI moves undone."
-                    );
-                }
-                else
-                {
-                    Console.WriteLine(
-                        "Undo was incomplete."
-                    );
+                    hasUsedUndo = true;
+                    UpdateUndoButtonStyle();
                 }
             }
 
@@ -3456,12 +4148,12 @@ public partial class MainWindow : Window
 
             UpdateGameState();
 
-
             // =====================================================
             // AI TURN AFTER UNDO
             // =====================================================
 
-            if (_game.SideToMove == aiColor)
+            if (!wasGameOver &&
+                _game.SideToMove == aiColor)
             {
                 Console.WriteLine(
                     "After undo, it is AI's turn."
@@ -3471,7 +4163,6 @@ public partial class MainWindow : Window
 
                 return;
             }
-
 
             // =====================================================
             // DEBUG
@@ -3534,6 +4225,9 @@ public partial class MainWindow : Window
             return;
         }
 
+        hasUsedUndo = true;
+
+        UpdateUndoButtonStyle();
 
         // =========================================================
         // LOCAL PLAYER PERSPECTIVE
@@ -3631,6 +4325,10 @@ public partial class MainWindow : Window
         // =========================================================
 
         gameOver = false;
+        
+        hasUsedUndo = false;
+
+        UpdateUndoButtonStyle();
 
         // =========================================================
         // CREATE COMPLETELY NEW CHESS GAME
@@ -3711,104 +4409,104 @@ public partial class MainWindow : Window
             blackPerspective = false;
         }
 
-    // =========================================================
-    // SHOW GAME
-    // =========================================================
+        // =========================================================
+        // SHOW GAME
+        // =========================================================
 
-    MainMenuPanel.IsVisible =
-        false;
+        MainMenuPanel.IsVisible =
+            false;
 
-    AISetupPanel.IsVisible =
-        false;
+        AISetupPanel.IsVisible =
+            false;
 
-    GamePanel.IsVisible =
-        true;
-
-
-    // =========================================================
-    // REBUILD BOARD
-    // =========================================================
-
-    CreateBoard();
+        GamePanel.IsVisible =
+            true;
 
 
-    // =========================================================
-    // RESET MOVE HISTORY
-    // =========================================================
+        // =========================================================
+        // REBUILD BOARD
+        // =========================================================
 
-    UpdateMoveHistory();
-
-    UpdateCapturedPieces();
+        CreateBoard();
 
 
-    // =========================================================
-    // UPDATE GAME STATE
-    // =========================================================
+        // =========================================================
+        // RESET MOVE HISTORY
+        // =========================================================
 
-    UpdateGameState();
+        UpdateMoveHistory();
 
-    // =========================================================
-    // AI FIRST MOVE
-    // =========================================================
+        UpdateCapturedPieces();
 
-    if (selectedGameMode ==
-        GameMode.AI &&
-        actualPlayerColor ==
-        PlayerColorChoice.Black)
-    {
-        MakeAIMove();
+
+        // =========================================================
+        // UPDATE GAME STATE
+        // =========================================================
+
+        UpdateGameState();
+
+        // =========================================================
+        // AI FIRST MOVE
+        // =========================================================
+
+        if (selectedGameMode ==
+            GameMode.AI &&
+            actualPlayerColor ==
+            PlayerColorChoice.Black)
+        {
+            MakeAIMove();
+        }
+
+        // =========================================================
+        // RESET MOVE HISTORY SCROLL
+        // =========================================================
+
+        if (MoveHistoryScrollViewer != null)
+        {
+            MoveHistoryScrollViewer.Offset =
+                new Vector(
+                    0,
+                    0
+                );
+        }
+
+
+        // =========================================================
+        // DEBUG
+        // =========================================================
+
+        Console.WriteLine(
+            "========================================"
+        );
+
+        Console.WriteLine(
+            "NEW GAME"
+        );
+
+        Console.WriteLine(
+            $"Game Mode       : {selectedGameMode}"
+        );
+
+        Console.WriteLine(
+            $"Selected Color  : {selectedPlayerColor}"
+        );
+
+        Console.WriteLine(
+            $"Actual Color    : {actualPlayerColor}"
+        );
+
+        Console.WriteLine(
+            $"Black Perspective: {blackPerspective}"
+        );
+
+        Console.WriteLine(
+            $"Difficulty      : {selectedDifficulty}"
+        );
+
+        Console.WriteLine(
+            "========================================"
+        );
     }
-
-    // =========================================================
-    // RESET MOVE HISTORY SCROLL
-    // =========================================================
-
-    if (MoveHistoryScrollViewer != null)
-    {
-        MoveHistoryScrollViewer.Offset =
-            new Vector(
-                0,
-                0
-            );
-    }
-
-
-    // =========================================================
-    // DEBUG
-    // =========================================================
-
-    Console.WriteLine(
-        "========================================"
-    );
-
-    Console.WriteLine(
-        "NEW GAME"
-    );
-
-    Console.WriteLine(
-        $"Game Mode       : {selectedGameMode}"
-    );
-
-    Console.WriteLine(
-        $"Selected Color  : {selectedPlayerColor}"
-    );
-
-    Console.WriteLine(
-        $"Actual Color    : {actualPlayerColor}"
-    );
-
-    Console.WriteLine(
-        $"Black Perspective: {blackPerspective}"
-    );
-
-    Console.WriteLine(
-        $"Difficulty      : {selectedDifficulty}"
-    );
-
-    Console.WriteLine(
-        "========================================"
-    );
-}
 
     // =========================================================
     // RESTORE CURRENT GAME PERSPECTIVE
@@ -4401,9 +5099,84 @@ public partial class MainWindow : Window
 
         if (!wasAlreadyGameOver)
         {
+            string achievementDifficulty = "";
+            string achievementColor = "";
+
+            bool localPlayerNoUndoAchievement =
+                selectedGameMode == GameMode.LocalPlayer &&
+                !hasUsedUndo;
+
+            bool playerWon =
+                selectedGameMode == GameMode.AI &&
+                actualPlayerColor.HasValue &&
+                (
+                    (
+                        actualPlayerColor.Value == PlayerColorChoice.White &&
+                        result == GameResult.WhiteWins
+                    )
+                    ||
+                    (
+                        actualPlayerColor.Value == PlayerColorChoice.Black &&
+                        result == GameResult.BlackWins
+                    )
+                );
+
+                // =====================================================
+                // BOARD THEME UNLOCK REWARDS
+                // =====================================================
+
+                if (playerWon && selectedDifficulty.HasValue)
+                {
+                    switch (selectedDifficulty.Value)
+                    {
+                        case AIDifficulty.Easy:
+                            UnlockBoardTheme("Bronze");
+                            break;
+
+                        case AIDifficulty.Normal:
+                            UnlockBoardTheme("Bronze");
+                            UnlockBoardTheme("Silver");
+                            break;
+
+                        case AIDifficulty.Hard:
+                        case AIDifficulty.Bot:
+                            UnlockBoardTheme("Bronze");
+                            UnlockBoardTheme("Silver");
+                            UnlockBoardTheme("Gold");
+                            break;
+                    }
+                }
+
+            if (playerWon &&
+                !hasUsedUndo &&
+                selectedDifficulty.HasValue &&
+                selectedDifficulty.Value != AIDifficulty.RNG)
+            {
+                (achievementDifficulty, achievementColor) =
+                    selectedDifficulty.Value switch
+                    {
+                        AIDifficulty.Easy =>
+                            ("Easy", "#90EE90"),
+
+                        AIDifficulty.Normal =>
+                            ("Normal", "#FFD580"),
+
+                        AIDifficulty.Hard =>
+                            ("Hard", "#FF9999"),
+
+                        AIDifficulty.Bot =>
+                            ("AI", "#D8B4F8"),
+
+                        _ => ("", "")
+                    };
+            }
+
             ShowGameOverDialog(
                 resultText,
-                reasonText
+                reasonText,
+                achievementDifficulty,
+                achievementColor,
+                localPlayerNoUndoAchievement
             );
         }
     }
@@ -4414,8 +5187,20 @@ public partial class MainWindow : Window
 
     private async void ShowGameOverDialog(
         string resultText,
-        string reasonText)
+        string reasonText,
+        string achievementDifficulty,
+        string achievementColor,
+        bool localPlayerNoUndoAchievement)
     {
+        bool showAchievement =
+            localPlayerNoUndoAchievement ||
+            !string.IsNullOrWhiteSpace(achievementDifficulty);
+
+        double dialogHeight =
+            showAchievement
+                ? 310
+                : 260;
+
         var dialog =
             new Window
             {
@@ -4426,19 +5211,19 @@ public partial class MainWindow : Window
                     380,
 
                 Height =
-                    260,
+                    dialogHeight,
 
                 MinWidth =
                     380,
 
                 MinHeight =
-                    260,
+                    dialogHeight,
 
                 MaxWidth =
                     380,
 
                 MaxHeight =
-                    260,
+                    dialogHeight,
 
                 CanResize =
                     false,
@@ -4624,20 +5409,79 @@ public partial class MainWindow : Window
             reason
         );
 
-        panel.Children.Add(
-            okButton
-        );
+        // =====================================================
+        // NO UNDO ACHIEVEMENT
+        // =====================================================
 
-        dialog.Content =
-            panel;
+        if (localPlayerNoUndoAchievement)
+        {
+            var achievement = new TextBlock
+            {
+                Text =
+                    "Congratulations! You both completed the game without using Undo!",
+
+                FontSize = 14,
+                FontWeight = FontWeight.Bold,
+
+                Foreground =
+                    new SolidColorBrush(Color.Parse("#F0F0F0")),
+
+                HorizontalAlignment =
+                    HorizontalAlignment.Center,
+
+                TextAlignment =
+                    TextAlignment.Center,
+
+                TextWrapping =
+                    TextWrapping.Wrap
+            };
+
+            panel.Children.Add(achievement);
+        }
+        else if (!string.IsNullOrWhiteSpace(achievementDifficulty))
+        {
+            var achievement = new TextBlock
+            {
+                FontSize = 14,
+                FontWeight = FontWeight.Bold,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                TextAlignment = TextAlignment.Center,
+                TextWrapping = TextWrapping.Wrap
+            };
+
+            achievement.Inlines?.Add(
+                new Run("Congratulations! You completed ")
+            );
+
+            achievement.Inlines?.Add(
+                new Run(achievementDifficulty)
+                {
+                    Foreground = new SolidColorBrush(
+                        Color.Parse(achievementColor)
+                    )
+                }
+            );
+
+            achievement.Inlines?.Add(
+                new Run(" difficulty without using Undo!")
+            );
+
+            panel.Children.Add(achievement);
+        }
+
+        // =====================================================
+        // OK BUTTON
+        // =====================================================
+
+        panel.Children.Add(okButton);
+
+        dialog.Content = panel;
 
         // =====================================================
         // SHOW
         // =====================================================
 
-        await dialog.ShowDialog(
-            this
-        );
+        await dialog.ShowDialog(this);
     }
 
     private void RotateBoardButton_Click(
@@ -5005,7 +5849,15 @@ public partial class MainWindow : Window
 
             PieceType? stockfishPromotion = null;
 
-            if (selectedDifficulty == AIDifficulty.Easy)
+            if (selectedDifficulty == AIDifficulty.RNG)
+            {
+                aiMove =
+                    ChessAI.GetRNGMove(
+                        _game,
+                        aiColor
+                    );
+            }
+            else if (selectedDifficulty == AIDifficulty.Easy)
             {
                 aiMove =
                     ChessAI.GetRandomMove(
@@ -5124,11 +5976,28 @@ public partial class MainWindow : Window
 
             bool success;
 
+            PieceType promotionType = PieceType.Queen;
 
             if (isPromotion)
             {
-                PieceType promotionType =
-                    PieceType.Queen;
+
+                if (selectedDifficulty == AIDifficulty.RNG)
+                {
+                    PieceType[] promotionTypes =
+                    {
+                        PieceType.Queen,
+                        PieceType.Rook,
+                        PieceType.Bishop,
+                        PieceType.Knight
+                    };
+
+                    promotionType =
+                        promotionTypes[
+                            Random.Shared.Next(
+                                promotionTypes.Length
+                            )
+                        ];
+                }
 
                 // =====================================================
                 // STOCKFISH PROMOTION
@@ -5192,10 +6061,11 @@ public partial class MainWindow : Window
                 SoundEffectsToggle.IsChecked == true)
             {
                 ChessSoundPlayer.Play(
-                    movingPiece.Type
+                    isPromotion
+                        ? promotionType
+                        : movingPiece.Type
                 );
             }
-
 
             // =====================================================
             // UPDATE BOARD
@@ -5785,6 +6655,44 @@ public partial class MainWindow : Window
         {
             capturedPiece.IsVisible =
                 true;
+        }
+    }
+
+    private void UpdateUndoButtonStyle()
+    {
+        if (hasUsedUndo)
+        {
+            UndoButton.Background =
+                new SolidColorBrush(Color.Parse("#3A3937"));
+
+            UndoButton.Foreground =
+                new SolidColorBrush(Color.Parse("#F0F0F0"));
+
+            UndoButton.BorderBrush =
+                new SolidColorBrush(Color.Parse("#3A3937"));
+
+            UndoButton.BorderThickness =
+                new Thickness(0);
+
+            UndoButton.Classes.Set("undo-unused", false);
+            UndoButton.Classes.Set("undo-used", true);
+        }
+        else
+        {
+            UndoButton.Background =
+                new SolidColorBrush(Color.Parse("#347C70"));
+
+            UndoButton.Foreground =
+                new SolidColorBrush(Color.Parse("#FFFFFF"));
+
+            UndoButton.BorderBrush =
+                new SolidColorBrush(Color.Parse("#8FE3C8"));
+
+            UndoButton.BorderThickness =
+                new Thickness(2);
+
+            UndoButton.Classes.Set("undo-unused", true);
+            UndoButton.Classes.Set("undo-used", false);
         }
     }
 }
