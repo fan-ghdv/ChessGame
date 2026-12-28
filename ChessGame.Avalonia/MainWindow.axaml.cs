@@ -109,6 +109,7 @@ public partial class MainWindow : Window
 
             isFullScreen = false;
         }
+        UpdateFullscreenLayout();
     }
 
     private void ShowMainMenu()
@@ -128,6 +129,19 @@ public partial class MainWindow : Window
         lastMoveTo = null;
 
         UpdateAIStartButton();
+    }
+
+    // =====================================================
+    // FULLSCREEN LAYOUT
+    // =====================================================
+
+    private void UpdateFullscreenLayout()
+    {
+        GamePanel.RowDefinitions[0].Height =
+            new GridLength(isFullScreen ? 70 : 35);
+
+        GamePanel.RowDefinitions[2].Height =
+            new GridLength(isFullScreen ? 70 : 42);
     }
 
     private void LocalPlayerButton_Click(
