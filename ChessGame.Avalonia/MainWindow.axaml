@@ -692,7 +692,7 @@
                     Padding="20"
                     Margin="0,-10,0,-10">
 
-                <Grid RowDefinitions="Auto,Auto,*,Auto,Auto,Auto,Auto,Auto,Auto"
+                <Grid RowDefinitions="*,Auto,Auto,Auto,Auto,Auto,Auto,Auto,*"
                     RowSpacing="15">
 
 
@@ -702,7 +702,8 @@
 
                     <Border Background="#3A3937"
                             CornerRadius="6"
-                            Padding="12">
+                            Padding="12"
+                            Margin="0,-10,0,-10">
 
                         <Grid ColumnDefinitions="Auto,*,Auto">
 
@@ -782,8 +783,9 @@
                                        Margin="0,0,0,10"/>
 
                             <ScrollViewer x:Name="MoveHistoryScrollViewer"
-                                          Grid.Row="1"
-                                          VerticalScrollBarVisibility="Auto">
+                                        Grid.Row="1"
+                                        Height="174"
+                                        VerticalScrollBarVisibility="Auto">
 
                                 <StackPanel x:Name="MoveHistoryPanel"
                                             Spacing="6"/>

@@ -1888,6 +1888,19 @@ public partial class MainWindow : Window
 
         if (selectedGameMode == GameMode.AI)
         {
+            // =====================================================
+            // BLOCK INPUT WHILE AI IS THINKING OR ANIMATING
+            // =====================================================
+
+            if (aiThinking)
+            {
+                return;
+            }
+
+            // =====================================================
+            // CHECK PLAYER COLOR
+            // =====================================================
+
             if (!actualPlayerColor.HasValue)
             {
                 return;
@@ -1898,6 +1911,10 @@ public partial class MainWindow : Window
                     PlayerColorChoice.White
                     ? PieceColor.White
                     : PieceColor.Black;
+
+            // =====================================================
+            // CHECK PLAYER TURN
+            // =====================================================
 
             if (_game.SideToMove != playerColor)
             {
